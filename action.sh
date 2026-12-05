@@ -1,5 +1,5 @@
 #!/system/bin/sh
-# ColorOS-FCM Action: full check -> fix -> post-verify, streaming report.
+# ColorOS-FCM Action: full check -> fix -> post-verify.
 # Runs from the module card Action button.
 
 export MODDIR="${MODDIR:-$(cd "$(dirname "$0")" && pwd)}"
@@ -12,11 +12,8 @@ c_log "module=${SHIZUKU_MODULE_ID:-coloros_fcm} mode=$b_mode trusted=${SHIZUKU_M
 c_identity_guard || exit 1
 c_log "uid OK · boot_count=$(c_boot_count) · 対象=$(c_load_targets | wc -l | tr -d ' ')件"
 
-sh "$MODDIR/lib/check.sh" || exit 1
-
+CHECK_SRC=action_pre sh "$MODDIR/lib/check.sh" || exit 1
 sh "$MODDIR/lib/fix.sh"; rc=$?
-
 c_head "修復後チェック"
-sh "$MODDIR/lib/check.sh" | grep -E 'JSON:|stopped=|\[x\]|\[!\]' || true
-
-exit $rc
+CHECK_SRC=action_post sh "$MODDIR/lib/check.sh" | grep -E 'JSON:|stopped=|\[x\]|\[!\]|MCS 接続|heartbeat' || true
+exit "$rc"

@@ -19,21 +19,23 @@ After a fix, a GCM heartbeat broadcast (MCS_HEARTBEAT) wakes the push chain.
 
 ## Installation
 
-1. Download `dist/ColorOS-FCM-0.1.6.zip`
+1. Download `dist/ColorOS-FCM-0.2.0.zip`
 2. Shevery → Modules → Install from ZIP
 3. Apply the Access mode settings above, then run the module card's Action once
 
 ## Usage
 
 - **Action button** = check → fix → post-verify (results are shown in a dialog and saved to `state/last-check.json`)
-- **WebUI** = shows the last saved state; on managers that provide a shell bridge, the re-check / fix buttons also work
-- **Auto-guard (service.sh)**: once per Shizuku session, with a per-boot ledger — at most one intervention per package per boot, so it never fights the system
+- **WebUI** = shows MCS connection, GcmService and receiver diagnostics, app notification/background status, heartbeat result codes and recent history; on managers that provide a shell bridge, re-check / fix / heartbeat actions also work
+- **Auto-guard (service.sh)**: initial recovery plus a 15-minute patrol by default; limited to 3 intervention rounds per package per boot with a 30-minute cooldown. Stop the loop with `sh <MODDIR>/service.sh --stop`.
 - **Command line** (from any Shizuku shell):
 
 ```
 sh <MODDIR>/lib/check.sh            # read-only check (one-line JSON at the end)
 sh <MODDIR>/lib/fix.sh              # unstop + lift restriction + whitelist + heartbeat
+sh <MODDIR>/lib/fix.sh --hb-only    # send the 3 heartbeat broadcasts and record result codes
 sh <MODDIR>/lib/watch.sh 90 15 4    # watch 90s / 15s interval / heartbeat every 4 rounds
+sh <MODDIR>/service.sh --stop       # stop the background periodic patrol
 sh <MODDIR>/lib/targets.sh list|add <pkg>|remove <pkg>|reset
 sh <MODDIR>/lib/links.sh appdetails <pkg>|battery|bootid
 ```
@@ -51,7 +53,7 @@ Only GMS is guarded by default. Add apps such as Telegram with `targets.sh add o
 ```
 module.prop        # id=coloros_fcm
 action.sh          # Action: check -> fix -> verify
-service.sh         # per-session auto-guard (per-boot ledger)
+service.sh         # initial guard + periodic patrol (bounded per-boot ledger)
 lib/core.sh        # shared library: identity guard, probes, unstop, heartbeat, budget, ColorOS specifics
 lib/check.sh       # read-only check -> human report + JSON (saved to state/)
 lib/fix.sh         # fixes (each write verified read-only afterwards)
@@ -89,21 +91,23 @@ Module format and the "guardian" design follow Berry-FCM (a shell port of Origin
 
 ## インストール
 
-1. `dist/ColorOS-FCM-0.1.6.zip` をダウンロード
+1. `dist/ColorOS-FCM-0.2.0.zip` をダウンロード
 2. Shevery → Modules → Install from ZIP で入れる
 3. 上記の Access mode 設定をして、モジュールカードの Action を一度実行
 
 ## 使い方
 
 - **Action ボタン** = 診断 → 修復 → 再確認（結果はダイアログと `state/last-check.json` に保存）
-- **WebUI** = 保存済み状態の表示。管理アプリがシェルブリッジを提供する場合は再チェック／一括修復ボタンも動く
-- **自動守護（service.sh）**：Shizuku のセッションごとに、boot 単位の台帳で「各パッケージにつき1起動1回まで」の保守的な自愈。システムと競合しない設計
+- **WebUI** = MCS接続・GcmService・レシーバー、通知/BG状態、heartbeat結果コード、履歴を表示。管理アプリがシェルブリッジを提供する場合は再チェック／一括修復／heartbeat送信も実行可能
+- **自動守護（service.sh）**：初回修復後、既定15分ごとに再診断・巡回。各パッケージにつき起動ごと最大3回、修復間隔30分以上の上限付き。停止は `sh <MODDIR>/service.sh --stop`。
 - **コマンドライン**（任意の Shizuku シェルから）：
 
 ```
 sh <MODDIR>/lib/check.sh            # 読み取り専用診断（末尾に JSON）
 sh <MODDIR>/lib/fix.sh              # unstop + 制限解除 + whitelist + ハートビート
+sh <MODDIR>/lib/fix.sh --hb-only    # 3種heartbeat送信と結果コード記録
 sh <MODDIR>/lib/watch.sh 90 15 4    # 90秒監視 / 15秒間隔 / 4ラウンド毎にハートビート
+sh <MODDIR>/service.sh --stop       # バックグラウンド巡回を停止
 sh <MODDIR>/lib/targets.sh list|add <pkg>|remove <pkg>|reset
 sh <MODDIR>/lib/links.sh appdetails <pkg>|battery|bootid
 ```
@@ -121,7 +125,7 @@ sh <MODDIR>/lib/links.sh appdetails <pkg>|battery|bootid
 ```
 module.prop        # id=coloros_fcm
 action.sh          # Action: check → fix → 再確認
-service.sh         # セッション毎の守護自愈（boot 台帳）
+service.sh         # 初回守護 + 周期巡回（boot単位の上限台帳）
 lib/core.sh        # 共有ライブラリ：身份ガード、探針、unstop、心拍、予算、ColorOS 固有処理
 lib/check.sh       # 読み取り専用診断 → 人向け報告 + JSON（state/ に保存）
 lib/fix.sh         # 修復（書き込み後は読み取りで確認）
@@ -135,3 +139,22 @@ config/targets.txt # 追加の守護対象
 ## クレジット
 
 モジュール形式と「守護」設計は Berry-FCM（OriginOS FCM Guardian の shell 移植）に倣った。コードは独自実装。MIT License。
+
+
+## v0.2.0 additions
+
+- **MCS diagnostics:** reports whether GcmService is alive, its PID, the MCS connection state, reconnect schedule and the latest visible connection error.
+- **Per-app notification/background checks:** checks `POST_NOTIFICATIONS`, `POST_NOTIFICATION`, `RUN_IN_BACKGROUND` and `RUN_ANY_IN_BACKGROUND`. These checks are read-only; the module does not grant notification or app-op permissions.
+- **Three heartbeat broadcasts:** records the Android broadcast result for MCS_HEARTBEAT, ACTION_HEARTBEAT_NOW and GcmSenderProxy SEND. A `result=0` only means the broadcast completed with that result code; it does **not** prove that Google MCS is connected. The connection state is probed separately.
+- **History:** appends checks and repairs to `state/history.jsonl`, retaining at most 60 recent entries. Routine patrol entries are written when the observed state changes; manual checks and repairs are recorded.
+- **Periodic patrol:** defaults to every 900 seconds (15 minutes). An optional `config/interval` file sets the interval in seconds (minimum 60; maximum 86400). Automatic repairs are limited to the module's existing safe fixes, at most 3 intervention rounds per target per boot and at least 30 minutes apart. Stop the loop with `sh <MODDIR>/service.sh --stop`.
+- **Receiver count:** the dynamic GMS receiver count is a best-effort estimate from `dumpsys activity broadcasts`; unsupported output formats are shown as unavailable, not as zero.
+
+## v0.2.0 の追加機能
+
+- **MCS診断：** GcmServiceの稼働・PID、MCS接続状態、再接続予定、取得できた直近エラーを表示します。
+- **アプリごとの通知/BG診断：** `POST_NOTIFICATIONS`、`POST_NOTIFICATION`、`RUN_IN_BACKGROUND`、`RUN_ANY_IN_BACKGROUND` を確認します。診断は読み取り専用で、通知権限やappops設定は変更しません。
+- **3種heartbeat：** MCS_HEARTBEAT、ACTION_HEARTBEAT_NOW、GcmSenderProxy SENDそれぞれのAndroid broadcast結果コードを記録します。`result=0` はbroadcast処理の結果であり、Google MCSへの接続成功を意味しません。接続状態は別途確認します。
+- **履歴：** チェック・修復を `state/history.jsonl` に記録し、直近60件を保持します。定期巡回は状態変化時に記録し、手動チェックと修復は都度記録します。
+- **定期巡回：** 既定900秒（15分）ごと。任意の `config/interval` に秒数を書けば変更でき、最短60秒・最長86400秒です。自動修復は既存の安全な修復項目だけに限定し、対象ごとに1ブート最大3回・各修復間30分以上とします。停止は `sh <MODDIR>/service.sh --stop`。
+- **レシーバー数：** `dumpsys activity broadcasts` からの動的GMSレシーバー数は推定値です。OSの出力形式が認識できない場合は0件と誤表示せず「取得不可」と表示します。

@@ -14,7 +14,12 @@
   .dot { width:12px; height:12px; border-radius:50%; background:#5f6368; flex:none; }
   .ok { background:#34a853; } .bad { background:#ea4335; } .warn { background:#fbbc04; }
   .pkg { font-size:13px; word-break:break-all; }
-  .meta { color:#9aa0a6; font-size:12px; }
+  .meta { color:#9aa0a6; font-size:12px; line-height:1.5; }
+  .badges { display:flex; flex-wrap:wrap; gap:5px; margin-top:5px; }
+  .b { font-size:11px; padding:1px 7px; border-radius:6px; border:1px solid #3c4043; color:#c8ccd1; }
+  .b.ok { background:#132a1b; border-color:#2e6f40; color:#81c995; }
+  .b.bad { background:#2d1615; border-color:#7c2925; color:#f28b82; }
+  .b.warn { background:#2a2118; border-color:#7c5a10; color:#fdd663; }
   .sect { font-size:14px; font-weight:600; margin:18px 0 8px; }
   .tags { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:10px; }
   .tag { display:inline-flex; align-items:center; gap:6px; background:#1a1d23; border:1px solid #3c4043; border-radius:99px; padding:5px 11px; font-size:13px; }
@@ -25,23 +30,29 @@
   button:active { background:#3c4043; }
   button:disabled { opacity:.4; }
   #note { display:none; background:#2a2118; border:1px solid #7c5a10; border-radius:12px; padding:12px; font-size:13px; line-height:1.8; margin-bottom:12px; }
+  .hist-item { background:#15181e; border-left:3px solid #3c4043; border-radius:8px; padding:8px 10px; margin-bottom:6px; font-size:12px; }
+  .hist-item.bad { border-left-color:#ea4335; }
+  .hist-item.ok { border-left-color:#34a853; }
   #log { white-space:pre-wrap; font-size:12px; color:#c8ccd1; background:#0b0c0e; border-radius:12px; padding:12px; min-height:40px; }
 </style>
 </head>
 <body>
 <h1>ColorOS-FCM Guardian</h1>
-<div class="sub">shell-only</div>
+<div class="sub">shell-only · 最終チェック: <span id="last-ts">未取得</span></div>
 <span class="chip" id="chip">橋を検出中…</span>
 
 <div id="note"></div>
 
 <div class="row"><span class="dot" id="d-restric"></span><div><div>ColorOS GMS 制限 (google_restric_info)</div><div class="meta" id="m-restric">未取得</div></div></div>
-<div class="row"><span class="dot" id="d-gcm"></span><div><div>GcmService</div><div class="meta" id="m-gcm">未取得</div></div></div>
+<div class="row"><span class="dot" id="d-gcm"></span><div><div>GcmService &amp; 動的レシーバー</div><div class="meta" id="m-gcm">未取得</div></div></div>
+<div class="row"><span class="dot" id="d-mcs"></span><div><div>MCS サーバー接続状態</div><div class="meta" id="m-mcs">未取得</div></div></div>
+<div class="row"><span class="dot" id="d-hb"></span><div><div>3種 heartbeat broadcast 結果</div><div class="meta" id="m-hb">未送信</div></div></div>
 <div id="targets"></div>
 
 <div style="margin:14px 0 6px">
   <button id="btn-check">再チェック</button>
   <button id="btn-fix">一括修復</button>
+  <button id="btn-hb">Heartbeat送信</button>
 </div>
 
 <div class="sect">守護対象（通知を守りたいアプリ）</div>
@@ -53,6 +64,10 @@
 </div>
 <div class="meta" style="margin:6px 0 14px">GMS は常時対象で外せません。登録したアプリは stopped 化・電池最適化から一緒に守られます。</div>
 
+<div class="sect">チェック・修復履歴（最新15件）</div>
+<div id="history"><div class="meta">履歴を読み込み中…</div></div>
+
+<div class="sect">実行ログ</div>
 <pre id="log">起動中…</pre>
 
 <script>
@@ -71,6 +86,9 @@ var $ = function(id){ return document.getElementById(id); };
 var con = $('log');
 function log(s){ con.textContent += (con.textContent ? '\n' : '') + s; }
 function setLog(s){ con.textContent = s; }
+function esc(s){
+  return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
 
 function jkeys(o){
   var ks = [];
@@ -173,17 +191,55 @@ function setDot(id, cls, metaId, text){
 
 function render(j){
   if (!j) return;
+  if (j.ts) $('last-ts').textContent = j.ts;
   setDot('d-restric', j.restric_info === '0' ? 'ok' : 'bad', 'm-restric',
     j.restric_info === '0' ? '0 = 制限オフ（正常）' : j.restric_info + ' = 制限あり');
-  setDot('d-gcm', j.gcm_alive ? 'ok' : 'bad', 'm-gcm', j.gcm_alive ? '稼働中' : '応答なし');
+
+  var recv = (typeof j.dyn_receivers === 'number' && j.dyn_receivers >= 0) ? j.dyn_receivers : null;
+  var gcmCls = j.gcm_alive ? ((recv === 0) ? 'warn' : 'ok') : 'bad';
+  var gcmMsg = j.gcm_alive ? ('稼働中 (PID: ' + (j.gcm_pid || '?') + ')') : '応答なし';
+  gcmMsg += ' · 動的レシーバー: ' + (recv === null ? '取得不可' : recv + '件（推定）');
+  setDot('d-gcm', gcmCls, 'm-gcm', gcmMsg);
+
+  var mcsCls = j.mcs_connected === true ? 'ok' : (j.mcs_connected === false ? 'bad' : 'warn');
+  var mcsMsg = j.mcs_connected === true ? '接続済み' : (j.mcs_connected === false ? '未接続' : '状態不明');
+  if (j.mcs_alarm) mcsMsg += ' · 再接続予定: ' + j.mcs_alarm;
+  if (j.mcs_err) mcsMsg += ' · 直近エラー: ' + j.mcs_err;
+  if (j.mcs_late) mcsMsg += ' · アラーム遅延: ' + j.mcs_late;
+  $('d-mcs').className = 'dot ' + mcsCls;
+  $('m-mcs').textContent = mcsMsg;
+
+  var h = j.last_hb;
+  if (h && typeof h === 'object') {
+    var codes = [h.mcs_rc, h.now_rc, h.proxy_rc];
+    var allParsed = codes.every(function(v){ return typeof v === 'number' && v !== -99; });
+    var hCls = h.mcs_connected === true ? 'ok' : (allParsed ? 'warn' : 'bad');
+    var conn = h.mcs_connected === true ? '接続済み' : (h.mcs_connected === false ? '未接続' : '不明');
+    setDot('d-hb', hCls, 'm-hb', (h.ts || '') + ' · MCS=' + h.mcs_rc + ' / NOW=' + h.now_rc + ' / SEND=' + h.proxy_rc + ' · 送信後MCS=' + conn + '（result=0だけでは接続成功と判定しません）');
+  } else {
+    setDot('d-hb', 'warn', 'm-hb', '未送信（heartbeat送信ボタンで記録）');
+  }
+
   var html = '';
   (j.targets || []).forEach(function(t){
-    var cls = t.stopped === 'missing' ? 'warn' : (t.stopped ? 'bad' : 'ok');
-    var label = t.stopped === 'missing' ? '未インストール' : (t.stopped ? 'stopped=true' : 'stopped=false');
+    var missing = t.stopped === 'missing';
+    var notifBad = t.notif_perm === 'denied' || t.op_notif === 'ignore' || t.op_notif === 'deny';
+    var bgBad = t.op_bg === 'ignore' || t.op_bg === 'deny' || t.op_any_bg === 'ignore' || t.op_any_bg === 'deny';
+    var cls = missing ? 'warn' : ((t.stopped || !t.whitelisted || notifBad || bgBad) ? 'bad' : 'ok');
+    var label = missing ? '未インストール' : (t.stopped ? 'stopped=true' : 'stopped=false');
     var bl = {5:'exempted',10:'active',20:'working_set',30:'frequent',40:'rare',45:'never',50:'restricted'}[t.bucket] || ('不明(' + t.bucket + ')');
-    html += '<div class="row"><span class="dot ' + cls + '"></span><div><div class="pkg">' +
-      t.pkg + '</div><div class="meta">' + label + ' · Doze whitelist: ' +
-      (t.whitelisted ? '登録済み' : '未登録') + ' · バケット: ' + bl + '</div></div></div>';
+    var bits = '';
+    if (!missing) {
+      bits += '<span class="b ' + (t.stopped ? 'bad' : 'ok') + '">' + esc(label) + '</span>';
+      bits += '<span class="b ' + (t.whitelisted ? 'ok' : 'bad') + '">Doze: ' + (t.whitelisted ? '登録済み' : '未登録') + '</span>';
+      bits += '<span class="b ' + ((t.bucket === 5 || t.bucket === 10) ? 'ok' : 'warn') + '">バケット: ' + esc(bl) + '</span>';
+      bits += '<span class="b ' + (notifBad ? 'bad' : (t.notif_perm === 'na' ? 'warn' : 'ok')) + '">通知: ' + esc(t.notif_perm) + ' / ' + esc(t.op_notif) + '</span>';
+      bits += '<span class="b ' + (bgBad ? 'bad' : 'ok') + '">BG: ' + esc(t.op_bg) + ' / ' + esc(t.op_any_bg) + '</span>';
+    } else {
+      bits += '<span class="b warn">未インストール</span>';
+    }
+    html += '<div class="row"><span class="dot ' + cls + '"></span><div style="min-width:0;flex:1"><div class="pkg">' +
+      esc(t.pkg) + '</div><div class="badges">' + bits + '</div></div></div>';
   });
   $('targets').innerHTML = html;
 }
@@ -192,12 +248,34 @@ function xhrText(p){
   return new Promise(function(res, rej){
     try {
       var x = new XMLHttpRequest();
-      x.open('GET', p, true);
+      x.open('GET', p + (p.indexOf('?') < 0 ? '?t=' + Date.now() : ''), true);
       x.onload = function(){ if (x.status === 200 || x.status === 0) res(x.responseText); else rej(new Error('HTTP ' + x.status)); };
       x.onerror = function(){ rej(new Error('XHR error')); };
       x.send(null);
     } catch(e){ rej(e); }
   });
+}
+
+function loadHistory(){
+  xhrText('../state/history.jsonl').then(function(txt){
+    var lines = String(txt || '').trim().split('\n').filter(Boolean).slice(-15).reverse();
+    if (!lines.length) { $('history').innerHTML = '<div class="meta">履歴はまだありません</div>'; return; }
+    var html = '';
+    lines.forEach(function(ln){
+      try {
+        var h = JSON.parse(ln);
+        var hasIssue = (h.issues && h.issues.length > 0) || h.mcs_connected === false;
+        var cls = hasIssue && !(h.fixed > 0) ? 'bad' : 'ok';
+        var detail = [];
+        if (h.fixed > 0) detail.push('修復=' + h.fixed + '件');
+        if (h.issues && h.issues.length) detail.push('問題: ' + h.issues.join(', '));
+        if (h.actions && h.actions.length) detail.push('実行: ' + h.actions.join(', '));
+        if (!detail.length) detail.push('異常なし');
+        html += '<div class="hist-item ' + cls + '"><b>' + esc(h.ts || '') + '</b> [' + esc(h.src || '') + ']<div class="meta">' + esc(detail.join(' / ')) + '</div></div>';
+      } catch(e){}
+    });
+    $('history').innerHTML = html || '<div class="meta">履歴の解析結果が空です</div>';
+  }, function(){ $('history').innerHTML = '<div class="meta">まだ履歴ファイルがありません</div>'; });
 }
 
 function loadReadonly(){
@@ -207,9 +285,10 @@ function loadReadonly(){
   }, function(){
     log('⚠ まだ state/last-check.json がありません。モジュールカードの Action を一度実行すると状態が保存されます');
   });
+  loadHistory();
 }
 
-function busy(b){ $('btn-check').disabled = b; $('btn-fix').disabled = b; $('btn-add').disabled = b; $('btn-reset').disabled = b; }
+function busy(b){ $('btn-check').disabled = b; $('btn-fix').disabled = b; $('btn-hb').disabled = b; $('btn-add').disabled = b; $('btn-reset').disabled = b; }
 
 /* ---- guardian target management (lib/targets.sh) ---- */
 var GMS_PKG = 'com.google.android.gms';
@@ -283,6 +362,7 @@ function showResult(r){
   if (!out && !es) log('(exit ' + r.exitCode + ')');
   var j = parseJson(out);
   if (j) render(j);
+  loadHistory();
   return j;
 }
 
@@ -310,8 +390,18 @@ function doFix(){
   }).then(function(r){ showResult(r); busy(false); });
 }
 
+function doHb(){
+  busy(true); log('▶ fix.sh --hb-only 実行中…');
+  runScript('lib/fix.sh', '--hb-only').then(function(r){
+    showResult(r);
+    log('▶ 送信後の状態を再診断…');
+    return runScript('lib/check.sh');
+  }).then(function(r){ showResult(r); busy(false); });
+}
+
 $('btn-check').addEventListener('click', doCheck);
 $('btn-fix').addEventListener('click', doFix);
+$('btn-hb').addEventListener('click', doHb);
 
 /* ---- startup ---- */
 setLog('');
