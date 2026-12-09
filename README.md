@@ -50,6 +50,7 @@ Only GMS is guarded by default. Add apps such as Telegram with `targets.sh add o
 
 ## Limitations
 
+- Tested on: OPPO Find X9 Ultra (China version)
 - Within shell privileges this is a *guardian*: it repairs state after the system breaks it. It cannot hook and disable Hans freezing or `com.oplus.battery` behavior itself — that is what the Root + LSPosed **FCMFix ColorOS** does (preventive). This module is for devices without (or not wanting) root
 - Writes are standard shell commands only, with a budget of 16 commands per fix run
 - Problems where FCM servers themselves are unreachable (DNS pollution, blocked ports 5228–5230) are out of scope
@@ -125,6 +126,7 @@ sh <MODDIR>/lib/report.sh           # save a diagnostic report to state/
 
 ## 限界
 
+- 動作確認済み：OPPO Find X9 Ultra（中国版）
 - shell 権限の範囲でできるのは「止められたら直す」守護まで。ColorOS の Hans 凍結や `com.oplus.battery` の挙動そのものをフックで無効化はできない。それができるのは Root + LSPosed の **FCMFix ColorOS**（予防型）。本モジュールは root を持たない／持ちたくない端末向けの対処
 - 書き込みは標準 shell コマンドのみ、単回修復のコマンド予算は 16 本（超えたら止まる）
 - FCM サーバー自体へ繋がらない問題（DNS 汚染、5228–5230 ポート封鎖など）は対象外
