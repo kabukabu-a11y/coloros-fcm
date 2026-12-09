@@ -1,9 +1,10 @@
 id=coloros_fcm
 name=ColorOS-FCM
-version=0.3.0
-versionCode=9
+version=0.3.1
+versionCode=10
 author=kabukabu
 description=ColorOS (国行) FCM push guardian: detects and clears the stopped flag on GMS and chosen apps, disables the ColorOS GMS wakelock restriction (google_restric_info), keeps targets on the Doze whitelist, pins their app standby bucket to active and wakes the push chain with GCM heartbeats. Shell-only; runs as the ADB shell identity (uid 2000), or as uid 0 when Shizuku itself runs in root mode. v0.3.0 adds night protection (Sleep standby optimization off), FCM connection protection, background app-ops, optional cached-app-freezer off, mtalk:5228 network check, FCM app finder and diagnostic reports.
 webui=webui
 action=action.sh
 usesShellBridge=true
+updateJson=https://raw.githubusercontent.com/kabukabu-a11y/coloros-fcm/main/update-manifest.json
