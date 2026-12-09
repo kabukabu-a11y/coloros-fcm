@@ -12,6 +12,16 @@ _src="${CHECK_SRC:-manual}"
 _ts="$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
 _bc="$(c_boot_count)"
 _j_restric="$(c_restric_info)"
+_j_sock="$(c_fcm_socket)"
+_o_conn=false; c_opt conn && _o_conn=true
+_o_bg=false; c_opt bgops && _o_bg=true
+_o_wi="$(c_watch_interval)"
+_o_night=false; c_opt night && _o_night=true
+_o_fz=false; c_opt freezer && _o_fz=true
+_j_ds="$(c_deepsleep_state)"
+_j_fz="$(c_freezer_state)"
+_j_fza=false; c_freezer_active && _j_fza=true
+c_net_probe
 c_probe_mcs
 _dyn_recv="$(c_gms_dyn_receivers)"
 
@@ -30,6 +40,30 @@ if [ "$_j_restric" != "0" ]; then
     echo "[!] ColorOS の GMS WakeLock 制限が有効です (google_restric_info=$_j_restric)"
     _add_issue "restric=$_j_restric"
 fi
+case "$_j_ds" in
+    0) echo "[o] 睡眠待機最適化 ($DS_KEY) : オフ" ;;
+    *) if [ "$_o_night" = "true" ]; then
+           echo "[x] 睡眠待機最適化 ($DS_KEY=$_j_ds) : 夜間に通信が切られる可能性"; _add_issue "deepsleep=$_j_ds"
+       else
+           echo "[!] 睡眠待機最適化 ($DS_KEY=$_j_ds) : 夜間保護オフ"
+       fi ;;
+esac
+echo "[i] キャッシュ済みアプリの一時停止 : 設定=$_j_fz · 現在の動作=$( [ "$_j_fza" = "true" ] && echo 有効 || echo 無効/不明)"
+case "$_j_sock" in
+    true)  echo "[o] FCM ソケット (5228-5230) : ESTABLISHED" ;;
+    false) echo "[x] FCM ソケット (5228-5230) : 確立なし"; _add_issue "no_fcm_socket" ;;
+    *)     echo "[i] FCM ソケット : /proc/net を読めず確認不可" ;;
+esac
+if [ -z "$_NET_DNS" ]; then
+    echo "[x] mtalk.google.com : 名前解決できない（DNS / ネットワーク側の問題）"; _add_issue "dns_fail"
+else
+    case "$_NET_TCP" in
+        true)  echo "[o] mtalk.google.com ($_NET_DNS):5228 : 接続可" ;;
+        false) echo "[x] mtalk.google.com ($_NET_DNS):5228 : 接続できない（ポート遮断や経路の問題）"; _add_issue "tcp5228_fail" ;;
+        *)     echo "[i] mtalk.google.com ($_NET_DNS) : nc が無く 5228 の接続確認は省略" ;;
+    esac
+fi
+echo "[i] オプション : 夜間保護=$_o_night · 接続保護=$_o_conn · BG許可=$_o_bg · フリーザー無効化=$_o_fz · 監視間隔=${_o_wi}s"
 
 if [ "$_GCM_ALIVE" = "true" ]; then
     echo "[o] GcmService : 稼働中 (pid=$_GCM_PID)"
@@ -107,13 +141,13 @@ if [ -f "$LAST_HB_FILE" ]; then
     case "$_hb_line" in \{*\}) _last_hb="$_hb_line" ;; esac
 fi
 
-_json="{\"schema\":2,\"ts\":\"$(c_json_esc "$_ts")\",\"src\":\"$(c_json_esc "$_src")\",\"boot_count\":$_bc,\"restric_info\":\"$(c_json_esc "$_j_restric")\",\"gms_stopped\":$_j_gms_stopped,\"gcm_alive\":$_GCM_ALIVE,\"gcm_pid\":$_GCM_PID,\"dyn_receivers\":$_dyn_recv,\"mcs_connected\":$_MCS_CONN,\"mcs_alarm\":\"$(c_json_esc "$_MCS_ALARM")\",\"mcs_err\":\"$(c_json_esc "$_MCS_ERR")\",\"mcs_late\":\"$(c_json_esc "$_MCS_LATE")\",\"last_hb\":$_last_hb,\"issues\":[$_issues],\"targets\":[$_j_targets]}"
+_json="{\"schema\":3,\"ts\":\"$(c_json_esc "$_ts")\",\"src\":\"$(c_json_esc "$_src")\",\"boot_count\":$_bc,\"restric_info\":\"$(c_json_esc "$_j_restric")\",\"deepsleep\":\"$(c_json_esc "$_j_ds")\",\"freezer\":\"$(c_json_esc "$_j_fz")\",\"freezer_active\":$_j_fza,\"fcm_socket\":$_j_sock,\"net_dns\":\"$(c_json_esc "$_NET_DNS")\",\"net_tcp\":$_NET_TCP,\"opts\":{\"night\":$_o_night,\"conn\":$_o_conn,\"bgops\":$_o_bg,\"freezer\":$_o_fz,\"watch\":$_o_wi},\"gms_stopped\":$_j_gms_stopped,\"gcm_alive\":$_GCM_ALIVE,\"gcm_pid\":$_GCM_PID,\"dyn_receivers\":$_dyn_recv,\"mcs_connected\":$_MCS_CONN,\"mcs_alarm\":\"$(c_json_esc "$_MCS_ALARM")\",\"mcs_err\":\"$(c_json_esc "$_MCS_ERR")\",\"mcs_late\":\"$(c_json_esc "$_MCS_LATE")\",\"last_hb\":$_last_hb,\"issues\":[$_issues],\"targets\":[$_j_targets]}"
 echo "JSON: $_json"
 printf '%s\n' "$_json" > "$STATE_DIR/last-check.json"
 
 # Keep every manual/action/fix check. The patrol loop records only changed
 # states; this prevents a persistent problem from filling history every 15m.
-_sig="$_j_restric|$_GCM_ALIVE|$_MCS_CONN|$_dyn_recv|$_issues|$_j_targets"
+_sig="$_j_restric|$_j_ds|$_j_sock|$_GCM_ALIVE|$_MCS_CONN|$_dyn_recv|$_issues|$_j_targets"
 _prev_sig=""
 [ -f "$STATE_DIR/last_sig" ] && _prev_sig="$(cat "$STATE_DIR/last_sig" 2>/dev/null)"
 printf '%s' "$_sig" > "$STATE_DIR/last_sig"

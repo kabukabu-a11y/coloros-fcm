@@ -8,7 +8,7 @@ CONFIG_DIR="$MODDIR/config"
 TARGETS_FILE="$CONFIG_DIR/targets.txt"
 HISTORY_FILE="$STATE_DIR/history.jsonl"
 LAST_HB_FILE="$STATE_DIR/last-hb.json"
-FIX_BUDGET=16
+FIX_BUDGET=24
 _BUDGET_LEFT=${_BUDGET_LEFT:-$FIX_BUDGET}
 
 c_log() { echo "[coloros-fcm] $*"; }
@@ -236,4 +236,157 @@ c_bucket_pin_active() {
     c_spend || return 1
     am set-standby-bucket "$1" active >/dev/null 2>&1
     [ "$(c_bucket "$1")" = "10" ]
+}
+
+
+# --- v0.3.0: shared with HyperOS-FCM ----------------------------------
+
+# FCM socket on ports 5228-5230 (hex 146C-146E), state 01 = ESTABLISHED.
+# Prints true / false / null (null = /proc/net not readable).
+c_fcm_socket() {
+    _tcp="$(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null)"
+    [ -n "$_tcp" ] || { echo "null"; return; }
+    if printf '%s\n' "$_tcp" | awk '{print $3, $4}' | grep -Eq ':146[CDE] 01$'; then
+        echo "true"
+    else
+        echo "false"
+    fi
+}
+
+# Ask GMS to reconnect its FCM socket, then kick GTALK/MCS heartbeats to
+# GMS and, when installed, the legacy GSF.
+c_reconnect() {
+    am broadcast -a com.google.android.intent.action.GCM_RECONNECT -p "$GMS" >/dev/null 2>&1
+    for _hp in "$GMS" com.google.android.gsf; do
+        [ "$_hp" = "$GMS" ] || c_pkg_installed "$_hp" || continue
+        am broadcast -a com.google.android.intent.action.GTALK_HEARTBEAT -p "$_hp" >/dev/null 2>&1
+        [ "$_hp" = "$GMS" ] || am broadcast -a com.google.android.intent.action.MCS_HEARTBEAT -p "$_hp" >/dev/null 2>&1
+    done
+    return 0
+}
+
+# config/opt_<name> = on|off. Defaults: night=on, bgops=on, conn=off,
+# freezer=off.
+# config/watch_interval = 30|60|120 (default 60).
+c_opt() {
+    _ov=""
+    [ -f "$CONFIG_DIR/opt_$1" ] && _ov="$(tr -dc 'a-z' < "$CONFIG_DIR/opt_$1" 2>/dev/null)"
+    case "$_ov" in on) return 0 ;; off) return 1 ;; esac
+    case "$1" in bgops|night) return 0 ;; *) return 1 ;; esac
+}
+
+c_watch_interval() {
+    _wi=60
+    [ -f "$CONFIG_DIR/watch_interval" ] && _wi="$(tr -dc '0-9' < "$CONFIG_DIR/watch_interval" 2>/dev/null)"
+    case "$_wi" in 30|60|120) echo "$_wi" ;; *) echo 60 ;; esac
+}
+
+c_bgops_blocked() {
+    c_probe_appops "$1"
+    case "$_OP_BG$_OP_ANYBG" in *ignore*|*deny*) return 0 ;; esac
+    return 1
+}
+
+c_bgops_allow() {
+    c_spend || return 1
+    cmd appops set --user 0 "$1" RUN_IN_BACKGROUND allow >/dev/null 2>&1
+    cmd appops set --user 0 "$1" RUN_ANY_IN_BACKGROUND allow >/dev/null 2>&1
+    ! c_bgops_blocked "$1"
+}
+
+# Third-party packages that declare an FCM/GCM receiver or service.
+c_scan_fcm_apps() {
+    mkdir -p "$STATE_DIR" 2>/dev/null
+    {
+        cmd package query-receivers --brief -a com.google.android.c2dm.intent.RECEIVE 2>/dev/null
+        cmd package query-services --brief -a com.google.firebase.MESSAGING_EVENT 2>/dev/null
+    } | sed -n 's#^[[:space:]]*\([A-Za-z][A-Za-z0-9_.]*\)/.*#\1#p' | sort -u > "$STATE_DIR/scan.tmp" 2>/dev/null
+    pm list packages -3 2>/dev/null | sed 's/^package://' | sort -u > "$STATE_DIR/scan3.tmp" 2>/dev/null
+    comm -12 "$STATE_DIR/scan.tmp" "$STATE_DIR/scan3.tmp" 2>/dev/null || \
+        grep -Fxf "$STATE_DIR/scan3.tmp" "$STATE_DIR/scan.tmp" 2>/dev/null
+    rm -f "$STATE_DIR/scan.tmp" "$STATE_DIR/scan3.tmp"
+}
+
+# --- Night protection: ColorOS "Sleep standby optimization" -----------
+# Settings.Secure deepsleep_switch_state: 1 = the battery service may cut
+# the network while it thinks you are asleep (overnight push gap).
+# null = system default. The original value is saved once and restored
+# when the option is turned off.
+DS_KEY="deepsleep_switch_state"
+DS_ORIG="$STATE_DIR/deepsleep_orig"
+
+c_deepsleep_state() {
+    _d="$(settings get secure "$DS_KEY" 2>/dev/null)"
+    case "$_d" in ''|null) echo "null" ;; *) echo "$_d" ;; esac
+}
+
+c_deepsleep_off() {
+    mkdir -p "$STATE_DIR" 2>/dev/null
+    [ -f "$DS_ORIG" ] || c_deepsleep_state > "$DS_ORIG"
+    c_spend || return 1
+    settings put secure "$DS_KEY" 0 >/dev/null 2>&1
+    [ "$(c_deepsleep_state)" = "0" ]
+}
+
+c_deepsleep_restore() {
+    [ -f "$DS_ORIG" ] || return 0
+    _o="$(cat "$DS_ORIG" 2>/dev/null)"
+    c_spend || return 1
+    if [ "$_o" = "null" ]; then
+        settings delete secure "$DS_KEY" >/dev/null 2>&1
+    else
+        settings put secure "$DS_KEY" "$_o" >/dev/null 2>&1
+    fi
+    rm -f "$DS_ORIG"
+}
+
+# --- Cached app freezer (Developer options "Suspend execution for cached
+# apps"). Option "freezer", off by default. Takes effect after a reboot.
+FZ_KEY="cached_apps_freezer"
+FZ_ORIG="$STATE_DIR/freezer_orig"
+
+c_freezer_state() {
+    _f="$(settings get global "$FZ_KEY" 2>/dev/null)"
+    case "$_f" in ''|null) echo "device_default" ;; *) echo "$_f" ;; esac
+}
+
+c_freezer_disable() {
+    mkdir -p "$STATE_DIR" 2>/dev/null
+    [ -f "$FZ_ORIG" ] || c_freezer_state > "$FZ_ORIG"
+    c_spend || return 1
+    settings put global "$FZ_KEY" disabled >/dev/null 2>&1
+    [ "$(c_freezer_state)" = "disabled" ]
+}
+
+c_freezer_restore() {
+    [ -f "$FZ_ORIG" ] || return 0
+    _o="$(cat "$FZ_ORIG" 2>/dev/null)"
+    c_spend || return 1
+    if [ "$_o" = "device_default" ]; then
+        settings delete global "$FZ_KEY" >/dev/null 2>&1
+    else
+        settings put global "$FZ_KEY" "$_o" >/dev/null 2>&1
+    fi
+    rm -f "$FZ_ORIG"
+}
+
+# Whether the kernel freezer is actually active right now (read-only).
+c_freezer_active() {
+    dumpsys activity settings 2>/dev/null | grep -m 1 -i 'use_freezer' | grep -qi 'true'
+}
+
+# --- Network reachability of the FCM server --------------------------
+# Sets _NET_DNS (resolved address or "") and _NET_TCP (true/false/null).
+# TCP: connect within 3 s counts as reachable (nc then waits and is cut
+# by timeout, exit 124); a refused/failed connect exits 1.
+c_net_probe() {
+    _NET_DNS="$(ping -c 1 -W 2 mtalk.google.com 2>/dev/null | sed -n '1s/^PING [^(]*(\([^)]*\)).*/\1/p')"
+    if ! command -v nc >/dev/null 2>&1 || ! command -v timeout >/dev/null 2>&1; then
+        _NET_TCP="null"; return
+    fi
+    printf '' | timeout 5 nc -w 3 mtalk.google.com 5228 >/dev/null 2>&1
+    case "$?" in
+        0|124) _NET_TCP="true" ;;
+        *) _NET_TCP="false" ;;
+    esac
 }
