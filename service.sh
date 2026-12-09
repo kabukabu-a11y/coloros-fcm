@@ -84,12 +84,28 @@ _patrol_once() {
         [ "$_BUDGET_LEFT" -lt "$_before" ] && _mark_intervene "$STATE_DIR/recovered_restric"
     fi
 
+    # Night protection: ColorOS can switch Sleep standby optimization back
+    # on (OTA, battery reset); keep it at 0 while the option is on.
+    if c_opt night; then
+        if [ "$(c_deepsleep_state)" != "0" ]; then
+            if c_deepsleep_off; then
+                _fixed=$((_fixed + 1)); _append_action "deepsleep->0"
+                _s_log "deepsleep_switch_state -> 0 (verified)"
+            else
+                _s_log "deepsleep_switch_state repair failed or unverified"
+            fi
+        fi
+    elif [ -f "$DS_ORIG" ]; then
+        c_deepsleep_restore && _s_log "night protection off: deepsleep_switch_state restored"
+    fi
+
     for pkg in $(c_load_targets); do
         c_pkg_installed "$pkg" || continue
         _lf="$STATE_DIR/recovered_$pkg"
         _need_pkg=0
         c_pkg_stopped "$pkg" && _need_pkg=1
         c_whitelisted "$pkg" || _need_pkg=1
+        if c_opt bgops && c_bgops_blocked "$pkg"; then _need_pkg=1; fi
         _bk="$(c_bucket "$pkg")"
         if ! c_bucket_ok "$_bk" && [ "$_bk" != "-1" ]; then _need_pkg=1; fi
         [ "$_need_pkg" = "1" ] || continue
@@ -119,6 +135,16 @@ _patrol_once() {
             fi
             [ "$_BUDGET_LEFT" -lt "$_before" ] && _pkg_attempted=1
         fi
+        if c_opt bgops && c_bgops_blocked "$pkg"; then
+            _before="$_BUDGET_LEFT"
+            if c_bgops_allow "$pkg"; then
+                _fixed=$((_fixed + 1)); _append_action "bgops:$pkg"
+                _s_log "$pkg background app-ops allowed (verified)"
+            else
+                _s_log "$pkg background app-ops allow failed or unverified"
+            fi
+            [ "$_BUDGET_LEFT" -lt "$_before" ] && _pkg_attempted=1
+        fi
         _bk="$(c_bucket "$pkg")"
         if ! c_bucket_ok "$_bk" && [ "$_bk" != "-1" ]; then
             _before="$_BUDGET_LEFT"
@@ -134,7 +160,14 @@ _patrol_once() {
     done
 
     c_probe_mcs
-    if [ "$_fixed" -gt 0 ]; then
+    if c_opt conn && [ "$_fixed" -eq 0 ] && [ "$_MCS_CONN" != "false" ]; then
+        # Connection protection: periodic reconnect request on every patrol.
+        c_reconnect
+        _s_log "connection protection: periodic GCM reconnect requested"
+    fi
+    if [ "$_fixed" -gt 0 ] || [ "$_MCS_CONN" = "false" ]; then
+        c_reconnect
+        sleep 2
         c_heartbeat_3 >/dev/null 2>&1 || true
         _append_action "hb:mcs=$_HB_RC1,now=$_HB_RC2,proxy=$_HB_RC3"
         _s_log "3 heartbeat broadcasts after repair; result codes mcs=$_HB_RC1 now=$_HB_RC2 proxy=$_HB_RC3; MCS=$_HB_CONN"
@@ -175,10 +208,27 @@ if [ "${1:-}" = "--loop" ]; then
         _iv="$(tr -dc '0-9' < "$CONFIG_DIR/interval" 2>/dev/null)"
         case "$_iv" in ''|*[!0-9]*) ;; *) if [ "$_iv" -ge 60 ] && [ "$_iv" -le 86400 ]; then _interval="$_iv"; fi ;; esac
     fi
-    _s_log "patrol loop started pid=$$ interval=${_interval}s (stop with: sh $MODDIR/service.sh --stop)"
+    _tick="$(c_watch_interval)"
+    [ "$_interval" -lt "$_tick" ] && _tick="$_interval"
+    _s_log "patrol loop started pid=$$ interval=${_interval}s watch=${_tick}s conn_protect=$(c_opt conn && echo on || echo off) (stop with: sh $MODDIR/service.sh --stop)"
+    _waited=0
+    _last_kick=0
     while :; do
-        sleep "$_interval"
-        _patrol_once service_loop
+        sleep "$_tick"
+        _waited=$((_waited + _tick))
+        if [ "$_waited" -ge "$_interval" ]; then
+            _waited=0
+            _patrol_once service_loop
+        elif c_opt conn && [ "$(c_fcm_socket)" = "false" ]; then
+            # Connection protection: no FCM socket -> GCM reconnect,
+            # at most once every 5 minutes.
+            _now="$(c_epoch)"
+            if [ $((_now - _last_kick)) -ge 300 ]; then
+                c_reconnect
+                _last_kick="$_now"
+                _s_log "connection protection: no FCM socket, GCM reconnect sent"
+            fi
+        fi
     done
 fi
 

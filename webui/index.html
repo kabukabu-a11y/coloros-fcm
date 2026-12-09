@@ -34,6 +34,10 @@
   .hist-item.bad { border-left-color:#ea4335; }
   .hist-item.ok { border-left-color:#34a853; }
   #log { white-space:pre-wrap; font-size:12px; color:#c8ccd1; background:#0b0c0e; border-radius:12px; padding:12px; min-height:40px; }
+.opt{display:block;margin:6px 0;font-size:14px}
+.opt input{margin-right:6px}
+.scanrow{display:flex;align-items:center;gap:8px;margin:4px 0;font-size:13px}
+.scanrow .pkg{flex:1;min-width:0;word-break:break-all}
 </style>
 </head>
 <body>
@@ -44,6 +48,8 @@
 <div id="note"></div>
 
 <div class="row"><span class="dot" id="d-restric"></span><div><div>ColorOS GMS 制限 (google_restric_info)</div><div class="meta" id="m-restric">未取得</div></div></div>
+<div class="row"><span class="dot" id="d-night"></span><div><div>夜間保護（睡眠待機最適化）</div><div class="meta" id="m-night">未取得</div></div></div>
+<div class="row"><span class="dot" id="d-net"></span><div><div>FCM サーバーへの経路 (mtalk.google.com:5228)</div><div class="meta" id="m-net">未取得</div></div></div>
 <div class="row"><span class="dot" id="d-gcm"></span><div><div>GcmService &amp; 動的レシーバー</div><div class="meta" id="m-gcm">未取得</div></div></div>
 <div class="row"><span class="dot" id="d-mcs"></span><div><div>MCS サーバー接続状態</div><div class="meta" id="m-mcs">未取得</div></div></div>
 <div class="row"><span class="dot" id="d-hb"></span><div><div>3種 heartbeat broadcast 結果</div><div class="meta" id="m-hb">未送信</div></div></div>
@@ -53,6 +59,8 @@
   <button id="btn-check">再チェック</button>
   <button id="btn-fix">一括修復</button>
   <button id="btn-hb">Heartbeat送信</button>
+  <button id="btn-diag">FCM診断画面</button>
+  <button id="btn-report">レポート保存</button>
 </div>
 
 <div class="sect">守護対象（通知を守りたいアプリ）</div>
@@ -62,7 +70,19 @@
   <button id="btn-add">追加</button>
   <button id="btn-reset">リセット</button>
 </div>
-<div class="meta" style="margin:6px 0 14px">GMS は常時対象で外せません。登録したアプリは stopped 化・電池最適化から一緒に守られます。</div>
+<div class="meta" style="margin:6px 0 14px">GMS は常時対象で外せません。登録したアプリは stopped 化・電池最適化・バックグラウンド制限から一緒に守られます。</div>
+<div style="margin:0 0 6px"><button id="btn-scan">FCM を使うアプリを探す</button></div>
+<div id="scanList"></div>
+
+<div class="sect">オプション</div>
+<div id="opts">
+  <label class="opt"><input type="checkbox" data-opt="night"> 夜間保護（睡眠待機最適化をオフに保つ。夜間の通信遮断を防ぐ）</label>
+  <label class="opt"><input type="checkbox" data-opt="conn"> 接続保護（FCM ソケットが無ければ再接続、巡回ごとに再接続要求）</label>
+  <label class="opt"><input type="checkbox" data-opt="bgops"> 対象アプリのバックグラウンド実行を許可（RUN_IN_BACKGROUND）</label>
+  <label class="opt"><input type="checkbox" data-opt="freezer"> キャッシュ済みアプリの一時停止を無効化（再起動後に反映・電池消費が増える）</label>
+  <label class="opt">監視間隔 <select id="watchSel"><option>30</option><option>60</option><option>120</option></select> 秒（service.sh 再起動で反映）</label>
+</div>
+<div class="meta" style="margin:6px 0 14px">夜間保護とフリーザーはオフにすると変更前の値に戻します。</div>
 
 <div class="sect">チェック・修復履歴（最新15件）</div>
 <div id="history"><div class="meta">履歴を読み込み中…</div></div>
@@ -194,6 +214,17 @@ function render(j){
   if (j.ts) $('last-ts').textContent = j.ts;
   setDot('d-restric', j.restric_info === '0' ? 'ok' : 'bad', 'm-restric',
     j.restric_info === '0' ? '0 = 制限オフ（正常）' : j.restric_info + ' = 制限あり');
+  var o = j.opts || {};
+  syncOpts(o);
+  if (j.deepsleep !== undefined) {
+    setDot('d-night', j.deepsleep === '0' ? 'ok' : (o.night ? 'bad' : 'warn'), 'm-night',
+      (j.deepsleep === '0' ? 'オフ（夜間も通信を維持）' : '有効 (' + j.deepsleep + ') · 夜間に通信が切られる可能性') +
+      ' · 保護: ' + (o.night ? 'オン' : 'オフ') + ' · フリーザー: ' + (j.freezer || '?') + (j.freezer_active ? '（動作中）' : ''));
+    var sk = j.fcm_socket === true ? 'ESTABLISHED' : (j.fcm_socket === false ? '確立なし' : '確認不可');
+    var netCls = !j.net_dns ? 'bad' : (j.net_tcp === false ? 'bad' : (j.fcm_socket === true ? 'ok' : 'warn'));
+    setDot('d-net', netCls, 'm-net',
+      'DNS: ' + (j.net_dns || '解決できない') + ' · 5228: ' + (j.net_tcp === true ? '接続可' : (j.net_tcp === false ? '接続できない' : '未確認')) + ' · GMS ソケット: ' + sk);
+  }
 
   var recv = (typeof j.dyn_receivers === 'number' && j.dyn_receivers >= 0) ? j.dyn_receivers : null;
   var gcmCls = j.gcm_alive ? ((recv === 0) ? 'warn' : 'ok') : 'bad';
@@ -288,7 +319,76 @@ function loadReadonly(){
   loadHistory();
 }
 
-function busy(b){ $('btn-check').disabled = b; $('btn-fix').disabled = b; $('btn-hb').disabled = b; $('btn-add').disabled = b; $('btn-reset').disabled = b; }
+function busy(b){
+  ['btn-check','btn-fix','btn-hb','btn-add','btn-reset','btn-scan','btn-diag','btn-report','watchSel'].forEach(function(id){ if ($(id)) $(id).disabled = b; });
+  document.querySelectorAll('#opts input').forEach(function(c){ c.disabled = b; });
+}
+
+/* ---- options (lib/opts.sh) ---- */
+function syncOpts(o){
+  if (!o) return;
+  document.querySelectorAll('#opts input[data-opt]').forEach(function(c){
+    var k = c.getAttribute('data-opt'); if (typeof o[k] === 'boolean') c.checked = o[k];
+  });
+  if (o.watch) $('watchSel').value = String(o.watch);
+}
+document.querySelectorAll('#opts input[data-opt]').forEach(function(c){
+  c.addEventListener('change', function(){
+    var k = c.getAttribute('data-opt'), v = c.checked ? 'on' : 'off';
+    busy(true); log('▶ opts.sh set ' + k + ' ' + v);
+    runScript('lib/opts.sh', 'set ' + k + ' ' + v).then(function(r){
+      if (r && r.stdout) log(String(r.stdout).trim());
+      if (r && refused(r) && !BR.blocked) enterBlocked();
+      return runScript('lib/check.sh');
+    }).then(function(r){ showResult(r); busy(false); });
+  });
+});
+$('watchSel').addEventListener('change', function(){
+  var v = $('watchSel').value;
+  busy(true); log('▶ opts.sh watch ' + v);
+  runScript('lib/opts.sh', 'watch ' + v).then(function(r){
+    if (r && r.stdout) log(String(r.stdout).trim());
+    busy(false);
+  });
+});
+
+/* ---- FCM app scanner (lib/scan.sh) ---- */
+function doScan(){
+  busy(true); log('▶ scan.sh 実行中…');
+  runScript('lib/scan.sh').then(function(r){
+    busy(false);
+    var m = String((r && r.stdout) || '').match(/SCAN: (\{.*\})/);
+    var d = null; if (m) { try { d = JSON.parse(m[1]); } catch(e){} }
+    var el = $('scanList');
+    if (!d) { el.innerHTML = '<div class="meta">スキャンできませんでした</div>'; return; }
+    if (!d.apps.length) { el.innerHTML = '<div class="meta">FCM を使うユーザーアプリは見つかりませんでした</div>'; return; }
+    el.innerHTML = '';
+    d.apps.forEach(function(a){
+      var row = document.createElement('div'); row.className = 'scanrow';
+      var name = document.createElement('span'); name.className = 'pkg'; name.textContent = a.pkg;
+      row.appendChild(name);
+      if (a.target) {
+        var t = document.createElement('span'); t.className = 'meta'; t.textContent = '登録済み'; row.appendChild(t);
+      } else {
+        var b = document.createElement('button'); b.textContent = '追加';
+        b.addEventListener('click', function(){ $('pkgInput').value = a.pkg; addTarget(); b.disabled = true; b.textContent = '追加済み'; });
+        row.appendChild(b);
+      }
+      el.appendChild(row);
+    });
+    log('FCM アプリ: ' + d.apps.length + '件');
+  });
+}
+$('btn-scan').addEventListener('click', doScan);
+$('btn-diag').addEventListener('click', function(){ runScript('lib/links.sh', 'gcmdiag'); });
+$('btn-report').addEventListener('click', function(){
+  busy(true); log('▶ report.sh 実行中…');
+  runScript('lib/report.sh').then(function(r){
+    var out = String((r && r.stdout) || '');
+    log(out.split('\n').filter(function(l){ return /report saved|共有前/.test(l); }).join('\n') || out);
+    busy(false);
+  });
+});
 
 /* ---- guardian target management (lib/targets.sh) ---- */
 var GMS_PKG = 'com.google.android.gms';
