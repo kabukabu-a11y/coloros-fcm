@@ -73,20 +73,30 @@ c_load_targets() {
 
 c_pkg_installed() { cmd package path "$1" >/dev/null 2>&1; }
 
+# Large dumpsys output must not pass through a variable: Android's sh has no
+# printf builtin, and /system/bin/printf fails with "Argument list too long"
+# once one argument exceeds 128 KB. Capture to a file and grep the file.
+c_tmp() {
+    mkdir -p "$STATE_DIR/tmp" 2>/dev/null
+    echo "$STATE_DIR/tmp/$1"
+}
+
 # One package dump sets _PROBE_STOPPED and _PROBE_NOTIF_PERM.
 c_probe_pkg_dump() {
-    _pd="$(dumpsys -t 3 package "$1" 2>/dev/null)"
-    if printf '%s\n' "$_pd" | grep -m 1 'User 0:' | grep -q 'stopped=true'; then
+    _pdf="$(c_tmp pkg.txt)"
+    dumpsys -t 3 package "$1" > "$_pdf" 2>/dev/null
+    if grep -m 1 'User 0:' "$_pdf" | grep -q 'stopped=true'; then
         _PROBE_STOPPED="true"
     else
         _PROBE_STOPPED="false"
     fi
-    _nline="$(printf '%s\n' "$_pd" | grep -m 1 'android.permission.POST_NOTIFICATIONS:')"
+    _nline="$(grep -m 1 'android.permission.POST_NOTIFICATIONS:' "$_pdf")"
     case "$_nline" in
         *'granted=true'*)  _PROBE_NOTIF_PERM="granted" ;;
         *'granted=false'*) _PROBE_NOTIF_PERM="denied" ;;
         *)                 _PROBE_NOTIF_PERM="na" ;;
     esac
+    rm -f "$_pdf" 2>/dev/null
 }
 
 c_pkg_stopped() {
@@ -153,32 +163,40 @@ c_heartbeat() { c_heartbeat_3; }
 # Probe GcmService and parse the connection state, PID, reconnect alarm,
 # latest connection error and alarm lateness where the OS exposes them.
 c_probe_mcs() {
-    _gd="$(dumpsys -t 3 activity service "$GMS/.gcm.GcmService" 2>/dev/null)"
-    if printf '%s\n' "$_gd" | grep -q 'GcmService'; then
+    _gdf="$(c_tmp gcm.txt)"
+    dumpsys -t 3 activity service "$GMS/.gcm.GcmService" > "$_gdf" 2>/dev/null
+    if grep -q 'GcmService' "$_gdf"; then
         _GCM_ALIVE="true"
-        _GCM_PID="$(printf '%s\n' "$_gd" | grep -m 1 'pid=' | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p')"
+        _GCM_PID="$(grep -m 1 'pid=' "$_gdf" | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p')"
         [ -n "$_GCM_PID" ] || _GCM_PID="0"
     else
         _GCM_ALIVE="false"
         _GCM_PID="0"
     fi
-    if printf '%s\n' "$_gd" | grep -q 'Is client connected: true'; then
+    if grep -q 'Is client connected: true' "$_gdf"; then
         _MCS_CONN="true"
-    elif printf '%s\n' "$_gd" | grep -q 'Is client connected: false'; then
+    elif grep -q 'Is client connected: false' "$_gdf"; then
         _MCS_CONN="false"
-    elif printf '%s\n' "$_gd" | grep -qE '^[[:space:]]*Connected([[:space:]]|$)'; then
+    elif grep -qE '^[[:space:]]*Connected([[:space:]]|$)' "$_gdf"; then
         _MCS_CONN="true"
-    elif printf '%s\n' "$_gd" | grep -q 'Not connected'; then
+    elif grep -q 'Not connected' "$_gdf"; then
         _MCS_CONN="false"
     else
         _MCS_CONN="null"
     fi
-    _MCS_ALARM="$(printf '%s\n' "$_gd" | grep -m 1 'Reconnect Scheduler Alarm:' | sed 's/.*Reconnect Scheduler Alarm:[[:space:]]*//')"
+    _MCS_ALARM="$(grep -m 1 'Reconnect Scheduler Alarm:' "$_gdf" | sed 's/.*Reconnect Scheduler Alarm:[[:space:]]*//')"
     _MCS_ERR=""
     if [ "$_MCS_CONN" != "true" ]; then
-        _MCS_ERR="$(printf '%s\n' "$_gd" | grep -E 'Failed connection|Closed|Error|err:' | tail -n 1 | sed 's/^[[:space:]]*//')"
+        # The per-hour table starts with a "Hour (UTC) | Conns | ..." header;
+        # report its newest data row, not the header itself.
+        _MCS_ERR="$(awk '/Hour \(UTC\)[[:space:]]*\|/{t=1;next} t&&/^[[:space:]]*[0-9]+[[:space:]]*\|/{r=$0} t&&!/\|/{t=0} END{print r}' "$_gdf" | sed 's/^[[:space:]]*//; s/[[:space:]][[:space:]]*/ /g')"
+        [ -n "$_MCS_ERR" ] && _MCS_ERR="UTC $_MCS_ERR"
+        if [ -z "$_MCS_ERR" ]; then
+            _MCS_ERR="$(grep -E 'Failed connection|Connection failed|Closed:|err:' "$_gdf" | grep -v 'Primary Error' | tail -n 1 | sed 's/^[[:space:]]*//')"
+        fi
     fi
-    _MCS_LATE="$(printf '%s\n' "$_gd" | grep 'GCM_CONN_ALARM fired' | tail -n 1 | sed -n 's/.*fired \([0-9][0-9]* ms late\).*/\1/p')"
+    _MCS_LATE="$(grep 'GCM_CONN_ALARM fired' "$_gdf" | tail -n 1 | sed -n 's/.*fired \([0-9][0-9]* ms late\).*/\1/p')"
+    rm -f "$_gdf" 2>/dev/null
 }
 
 c_gcm_service_alive() {
@@ -188,12 +206,15 @@ c_gcm_service_alive() {
 # Best-effort count of dynamic GMS ReceiverList entries. -1 means the
 # platform output did not expose a recognizable ReceiverList format.
 c_gms_dyn_receivers() {
-    _bd="$(dumpsys -t 3 activity broadcasts 2>/dev/null)"
-    if [ -z "$_bd" ] || ! printf '%s\n' "$_bd" | grep -q 'ReceiverList'; then
+    _bdf="$(c_tmp bcast.txt)"
+    dumpsys -t 5 activity broadcasts > "$_bdf" 2>/dev/null
+    if [ ! -s "$_bdf" ] || ! grep -q 'ReceiverList' "$_bdf"; then
+        rm -f "$_bdf" 2>/dev/null
         echo -1
         return
     fi
-    _rc="$(printf '%s\n' "$_bd" | grep -E 'ReceiverList\{.*com\.google\.android\.gms' | wc -l | tr -d ' ')"
+    _rc="$(grep -E 'ReceiverList\{.*com\.google\.android\.gms' "$_bdf" | wc -l | tr -d ' ')"
+    rm -f "$_bdf" 2>/dev/null
     case "$_rc" in ''|*[!0-9]*) echo -1 ;; *) echo "$_rc" ;; esac
 }
 
@@ -265,13 +286,15 @@ c_bucket_pin_active() {
 # FCM socket on ports 5228-5230 (hex 146C-146E), state 01 = ESTABLISHED.
 # Prints true / false / null (null = /proc/net not readable).
 c_fcm_socket() {
-    _tcp="$(cat /proc/net/tcp /proc/net/tcp6 2>/dev/null)"
-    [ -n "$_tcp" ] || { echo "null"; return; }
-    if printf '%s\n' "$_tcp" | awk '{print $3, $4}' | grep -Eq ':146[CDE] 01$'; then
+    _tf="$(c_tmp tcp.txt)"
+    cat /proc/net/tcp /proc/net/tcp6 > "$_tf" 2>/dev/null
+    if [ ! -s "$_tf" ]; then rm -f "$_tf"; echo "null"; return; fi
+    if awk '{print $3, $4}' "$_tf" | grep -Eq ':146[CDE] 01$'; then
         echo "true"
     else
         echo "false"
     fi
+    rm -f "$_tf" 2>/dev/null
 }
 
 # Ask GMS to reconnect its FCM socket, then kick GTALK/MCS heartbeats to
