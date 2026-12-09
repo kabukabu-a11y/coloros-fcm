@@ -1,6 +1,6 @@
 {
-  "version": "0.3.3",
-  "versionCode": 12,
-  "zipUrl": "https://github.com/kabukabu-a11y/coloros-fcm/releases/download/v0.3.3/ColorOS-FCM-0.3.3.zip",
-  "changelog": "v0.3.3: New banner image. / バナー画像を変更。\nv0.3.2: Fix: reinstalling/updating failed with NOT_A_MODULE in Shizuku-Next, because files the scripts wrote inside the module folder could not be deleted by the app. Settings and state now live in /data/local/tmp/coloros_fcm (kept across updates). / 修正：Shizuku-Next で再インストール・更新が NOT_A_MODULE で失敗する問題（スクリプトがモジュール内に書いたファイルをアプリが消せないため）。設定と状態を /data/local/tmp/coloros_fcm に移動（更新しても残ります）。"
+  "version": "0.3.4",
+  "versionCode": 13,
+  "zipUrl": "https://github.com/kabukabu-a11y/coloros-fcm/releases/download/v0.3.4/ColorOS-FCM-0.3.4.zip",
+  "changelog": "v0.3.4: Fix: check failed with 'printf: Argument list too long' on large dumpsys output (GMS receiver count showed as unavailable, app stopped/notification checks could be wrong). dumpsys is now read via temp files. The MCS error line now shows the newest data row instead of the table header. / 修正：dumpsys の出力が大きいと check が「printf: Argument list too long」で失敗し、GMS 動的レシーバー数が取得不可になる・停止/通知権限の判定が狂う問題。dumpsys は一時ファイル経由で読むように変更。MCS の直近エラーが表の見出しではなく最新の行を表示するよう修正。\nv0.3.3: New banner image. / バナー画像を変更。\nv0.3.2: Fix: reinstalling/updating failed with NOT_A_MODULE in Shizuku-Next, because files the scripts wrote inside the module folder could not be deleted by the app. Settings and state now live in /data/local/tmp/coloros_fcm (kept across updates). / 修正：Shizuku-Next で再インストール・更新が NOT_A_MODULE で失敗する問題（スクリプトがモジュール内に書いたファイルをアプリが消せないため）。設定と状態を /data/local/tmp/coloros_fcm に移動（更新しても残ります）。"
 }
