@@ -1,5 +1,8 @@
 # ColorOS-FCM
 
+![banner](banner.jpg)
+
+
 **FCM push guardian for Chinese ColorOS** — a Shizuku / Shevery ADB module. Shell-only: it runs as the ADB shell identity (uid 2000) — or as uid 0 when Shizuku itself runs in root mode on a rooted device — and refuses any other uid.
 
 Chinese ColorOS kills Google push through four main routes. This module guards all of them with a detect → fix → verify cycle:
