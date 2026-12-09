@@ -192,3 +192,11 @@ HyperOS-FCM v0.2.0 と共通の機能（HyperOS FCM Fix・FCM Guard の考え方
 - **FCM アプリ一覧**（WebUI からワンタップで対象に追加）
 - **レポート保存**：端末情報・設定値・診断・ログ・履歴を `state/report-*.txt` に保存（直近3件）。共有前に中身を確認
 - GMS の FCM 診断画面へのショートカット
+
+## Data / データの場所
+
+Settings (targets, options) and state (history, last check) are kept in `/data/local/tmp/coloros_fcm`, outside the module folder, so updates keep them and the module manager can replace the module. Delete that folder to reset.
+
+設定（対象アプリ・オプション）と状態（履歴・最後のチェック結果）はモジュールの外の `/data/local/tmp/coloros_fcm` に保存します。更新しても残り、管理アプリがモジュールを入れ替えられます。初期化したいときはこのフォルダを消してください。
+
+Updating from an older version in Shizuku-Next fails with NOT_A_MODULE once; remove the old module folder first: `rm -rf /sdcard/Android/data/moe.shizuku.privileged.api/files/adb_modules/coloros_fcm` / 旧版からの更新が NOT_A_MODULE になる場合は、上のコマンドで旧モジュールのフォルダを消してから入れてください。
